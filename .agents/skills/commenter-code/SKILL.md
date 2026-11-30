@@ -1,6 +1,6 @@
 ---
 name: commenter-code
-description: "Commenter en français chaque fichier source, classe, fonction, méthode et bloc de code, y compris les tests. Utiliser pour annoter le code ou compléter sa documentation."
+description: "A utiliser a chaque fois que du code est ecrit. Commenter en français chaque fichier source, classe, fonction, méthode et bloc de code, y compris les tests. Utiliser pour annoter le code ou compléter sa documentation. "
 ---
 
 # Commenter le code
