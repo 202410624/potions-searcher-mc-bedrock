@@ -27,8 +27,7 @@ class EntreeInventaire:
 
 
 def is_potion(name: str) -> bool:
-    """Détermine si le nom utilise un préfixe de potion reconnu et un effet de forme valide.
-    """
+    """Vérifie que le nom combine un contenant reconnu et un effet de forme valide."""
     container, _, effect = name.partition(":")
     return container in POTION_PREFIXES.values() and SHORT_NAME.fullmatch(effect) is not None
 
@@ -113,6 +112,7 @@ def verrouiller_inventaire(chemin: Path) -> Iterator[None]:
     lock = chemin.with_name(chemin.name + ".lock")
     try:
         chemin.parent.mkdir(parents=True, exist_ok=True)
+        # La création exclusive laisse intact le verrou d’une autre opération.
         lock_file = lock.open("x", encoding="utf-8")
         try:
             lock_file.close()
@@ -151,6 +151,7 @@ def mettre_a_jour_stock(
         return
 
     with verrouiller_inventaire(chemin):
+        # Les retraits sont tous validés sur le stock initial avant l’écriture du nouveau stock.
         inventory = lire_inventaire(chemin)
         for name, quantity in retraits.items():
             entry = inventory.get(name)

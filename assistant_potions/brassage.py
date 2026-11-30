@@ -43,6 +43,7 @@ def calculer_suites(
             recipes.setdefault(step.arrivee, []).append(next_recipe)
             visit(step.arrivee, visited | {step.arrivee}, next_recipe)
 
+    # Les anciens noms de bouteilles d’eau désignent la même potion de départ.
     available = {
         WATER_BOTTLE_ALIASES.get(name, name)
         for name, quantity in quantites.items()
@@ -71,6 +72,7 @@ def retraits_brassage(
         ))
         remaining = quantity
         for name in sources:
+            # Déduit les unités déjà réservées comme réactif avant de prélever le départ.
             already_used = withdrawals.get(name, 0)
             taken = min(remaining, stock.get(name, 0) - already_used)
             if taken:

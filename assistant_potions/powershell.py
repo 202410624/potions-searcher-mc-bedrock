@@ -91,6 +91,7 @@ def update_profile(profile: Path, launcher: Path) -> None:
     target = re.sub("['‘’]", lambda match: match.group() * 2, str(launcher))
     alias = f"{ALIAS_PREFIX}'{target}' {ALIAS_MARKER}{newline}"
 
+    # Remplace la première ligne gérée par l’assistant et élimine ses doublons.
     lines = []
     installed = False
     for line in content.splitlines(keepends=True):

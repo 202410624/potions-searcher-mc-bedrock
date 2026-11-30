@@ -119,6 +119,7 @@ def charger_catalogue(dossier: Path) -> Catalogue:
                 transitions.add(Transition(source, rule.reactif, arrival))
                 potions.add(arrival)
 
+    # Le tri stabilise l’ordre des transitions dans chaque groupe de départ.
     indexed = {}
     for transition in sorted(transitions, key=lambda t: (t.depart, t.reactif, t.arrivee)):
         indexed.setdefault(transition.depart, []).append(transition)

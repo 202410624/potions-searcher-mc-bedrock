@@ -29,18 +29,18 @@ Au premier ajout valide, la commande crée `~/.potions/inventaire.json`. Cette d
 
 ```text
 potions --help
-potions -am potion_type:water 1 nether_wart 1 ghast_tear 1
+potions -am water 1 nether_wart 1 ghast_tear 1
 potions -s
 potions -l
-potions -r potion_type:regeneration
+potions -r regeneration
 ```
 
-`potions -s` affiche les trois entrées en ordre alphabétique. `potions -l` affiche `potion_type:awkward`, `potion_type:mundane` et `potion_type:regeneration`. La dernière commande affiche cette suite.
+`potions -s` affiche les trois entrées en ordre alphabétique. `potions -l` affiche `awkward`, `mundane` et `regeneration`. La dernière commande affiche cette suite.
 
 ```text
-Départ : potion_type:water
-  nether_wart → potion_type:awkward
-  ghast_tear → potion_type:regeneration
+Départ : water
+  nether_wart → awkward
+  ghast_tear → regeneration
 Réactifs :
   ghast_tear : 1
   nether_wart : 1
@@ -50,7 +50,7 @@ Pour retirer deux unités de `ghast_tear`, utilise `potions -d ghast_tear 2` ou 
 
 Pour vider tout l’inventaire, utilise `potions -c` ou `potions --clear`.
 
-Pour brasser, lance `potions --brew potion_type:regeneration` ou `potions -b potion_type:regeneration`, puis saisis le nombre de potions à créer. La commande utilise la recette la plus courte qui couvre tout le lot. Elle retire les potions de départ et les réactifs, puis enregistre les potions obtenues dans la même mise à jour. Si le stock est insuffisant, elle refuse le lot.
+Pour brasser, lance `potions --brew regeneration` ou `potions -b regeneration`, puis saisis le nombre de potions à créer. La commande utilise la recette la plus courte qui couvre tout le lot. Elle retire les potions de départ et les réactifs, puis enregistre les potions obtenues dans la même mise à jour. Si le stock est insuffisant, elle refuse le lot.
 
 Pour retrouver le nom d’un ingrédient de brassage dans le catalogue, utilise `potions --search ghast` ou `potions -sch ghast`. La recherche accepte un nom complet ou partiel, ignore la casse et affiche les résultats en ordre alphabétique. Par exemple, `ghast` donne `ghast_tear`.
 

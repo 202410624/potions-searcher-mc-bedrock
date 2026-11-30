@@ -2,13 +2,13 @@
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from .brassage import Suite, calculer_suites, retraits_brassage
 from .bedrock import import_inventory
 from .catalogue import (
-    WATER_BOTTLE_ALIASES, Catalogue, ErreurCatalogue, charger_catalogue, nom_court,
+    POTION_PREFIXES, WATER_BOTTLE_ALIASES, Catalogue, ErreurCatalogue, charger_catalogue, nom_court,
 )
 from .inventaire import (
     ErreurInventaire, ajouter_au_stock, lire_inventaire, mettre_a_jour_stock, vider_inventaire,
@@ -18,6 +18,7 @@ from .powershell import CommandInstallationError, install_command
 
 ADD_EXAMPLE = "potions -a ghast_tear 6"
 BATCH_EXAMPLE = "potions -am blaze_powder 3 ghast_tear 6"
+REGULAR_POTION_PREFIX = POTION_PREFIXES["potion"] + ":"
 UNKNOWN_INGREDIENT = "l'ingredient que vous avez cherche n'existe pas"
 INVENTORY_USAGE = 'Choisis un seul mode : potions -i -l ["Nom du monde"] ou potions -i -d.'
 COMMANDS = (
@@ -55,8 +56,8 @@ def make_parser() -> argparse.ArgumentParser:
             "  potions -d ghast_tear 2\n"
             "  potions -c\n"
             "  potions -l\n"
-            "  potions -r potion_type:regeneration\n"
-            "  potions -b potion_type:regeneration\n"
+            "  potions -r regeneration\n"
+            "  potions -b regeneration\n"
             "  potions -sch ghast\n"
             f"  {ADD_EXAMPLE}\n"
             f"  {BATCH_EXAMPLE}"
@@ -85,6 +86,20 @@ def parse_quantity(raw: str) -> int:
     raise ValueError("Quantité invalide")
 
 
+def display_name(name: str) -> str:
+    """Affiche une potion ordinaire par son effet et conserve le contenant des autres potions."""
+    return name.removeprefix(REGULAR_POTION_PREFIX)
+
+
+def resolve_name(name: str, available: Collection[str]) -> str:
+    """Résout un effet seul en identifiant de potion ordinaire si le nom exact est absent."""
+    name = nom_court(name)
+    regular_potion = REGULAR_POTION_PREFIX + name
+    if name not in available and regular_potion in available:
+        return regular_potion
+    return name
+
+
 def validate_additions(
     args: Sequence[str], catalogue: Catalogue
 ) -> tuple[dict[str, int], list[str]]:
@@ -99,7 +114,8 @@ def validate_additions(
         if index + 1 == len(args):
             warnings.append(f"Quantité manquante pour {name}.")
             continue
-        if name not in ingredients:
+        stock_name = resolve_name(name, ingredients)
+        if stock_name not in ingredients:
             warnings.append(f"{UNKNOWN_INGREDIENT} ({name}).")
             continue
         try:
@@ -107,7 +123,7 @@ def validate_additions(
         except ValueError:
             warnings.append(f"Quantité invalide pour {name}. Entrez un entier positif.")
             continue
-        stock_name = WATER_BOTTLE_ALIASES.get(name, name)
+        stock_name = WATER_BOTTLE_ALIASES.get(stock_name, stock_name)
         additions[stock_name] = additions.get(stock_name, 0) + quantity
     return additions, warnings
 
@@ -116,9 +132,9 @@ def print_recipe(recipe: Suite) -> None:
     """Affiche la potion de départ, les étapes dans leur ordre de brassage et les totaux de
     réactifs triés par nom.
     """
-    print(f"Départ : {recipe.depart}")
+    print(f"Départ : {display_name(recipe.depart)}")
     for step in recipe.etapes:
-        print(f"  {step.reactif} → {step.arrivee}")
+        print(f"  {step.reactif} → {display_name(step.arrivee)}")
     print("Réactifs :")
     for reagent, total in sorted(recipe.total_reactifs.items()):
         print(f"  {reagent} : {total}")
@@ -140,10 +156,10 @@ def brew_potions(target: str, catalogue: Catalogue, inventory_path: Path) -> Non
     recipes = calculer_suites(catalogue, stock).get(target, [])
     withdrawals = retraits_brassage(recipes, stock, quantity)
     if withdrawals is None:
-        raise ErreurInventaire(f"Stock insuffisant pour créer {quantity} × {target}.")
+        raise ErreurInventaire(f"Stock insuffisant pour créer {quantity} × {display_name(target)}.")
 
     mettre_a_jour_stock(inventory_path, {target: quantity}, retraits=withdrawals)
-    print(f"Ajout à l’inventaire : {quantity} × {target}.")
+    print(f"Ajout à l’inventaire : {quantity} × {display_name(target)}.")
 
 
 def main(
@@ -210,12 +226,13 @@ def main(
                 inventory_path = Path.home() / ".potions" / "inventaire.json"
             except RuntimeError as error:
                 raise ErreurInventaire("Impossible de localiser le dossier personnel.") from error
+        # L’affichage, le vidage et le retrait se fondent sur le fichier de stock.
         if command == "show":
             inventory = lire_inventaire(inventory_path)
             if not inventory:
                 print("L’inventaire est vide.")
-            for name, entry in sorted(inventory.items()):
-                print(f"{name} : {entry.nombre}")
+            for name in sorted(inventory, key=display_name):
+                print(f"{display_name(name)} : {inventory[name].nombre}")
             return 0
 
         if command == "clear":
@@ -228,8 +245,10 @@ def main(
                 quantity = parse_quantity(values[1])
             except ValueError as error:
                 raise CommandError("Saisis un nombre entier strictement positif.") from error
+            if ":" not in name:
+                name = resolve_name(name, lire_inventaire(inventory_path).keys())
             mettre_a_jour_stock(inventory_path, {}, retraits={name: quantity}, supprimer_epuise=True)
-            print(f"Retrait de l’inventaire : {quantity} × {name}.")
+            print(f"Retrait de l’inventaire : {quantity} × {display_name(name)}.")
             return 0
 
         recipes_path = dossier_recettes
@@ -244,7 +263,9 @@ def main(
             return 0
 
         if command == "search":
-            matching = sorted(name for name in catalogue.ingredients if query in name.casefold())
+            matching = sorted({
+                display_name(name) for name in catalogue.ingredients if query in name.casefold()
+            })
             if matching:
                 print("\n".join(matching))
             else:
@@ -257,30 +278,32 @@ def main(
                 print(f"Avertissement : {warning}", file=sys.stderr)
             if warnings:
                 parser.print_help(file=sys.stderr)
+            # Les paires valides sont enregistrées même si d’autres ont produit un avertissement.
             if additions:
                 ajouter_au_stock(inventory_path, additions)
             return 2 if warnings else 0
 
         target = None
         if command in {"recipes", "brew"}:
-            target = nom_court(values[0])
+            target = resolve_name(values[0], catalogue.potions)
             if target not in catalogue.potions:
-                raise CommandError(f"Potion inconnue ({target}).")
+                raise CommandError(f"Potion inconnue ({display_name(target)}).")
             if command == "brew":
                 brew_potions(target, catalogue, inventory_path)
                 return 0
 
+        # La liste et le détail des recettes partagent la même recherche dans le stock courant.
         stock = {name: entry.nombre for name, entry in lire_inventaire(inventory_path).items()}
         recipes = calculer_suites(catalogue, stock)
         if target is None:
             if recipes:
-                print("\n".join(sorted(recipes)))
+                print("\n".join(sorted(map(display_name, recipes))))
             else:
                 print("Aucune potion réalisable.")
         else:
             matching = recipes.get(target, [])
             if not matching:
-                print(f"Aucune recette réalisable pour {target}.")
+                print(f"Aucune recette réalisable pour {display_name(target)}.")
             for index, recipe in enumerate(matching):
                 if index:
                     print()

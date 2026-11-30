@@ -68,7 +68,12 @@ def test_mode_inventaire_exclusif(args, run, capsys):
 
 
 def test_import_local(run, inventory, tmp_path, monkeypatch, capsys):
-    """Importe depuis le journal, puis depuis la sauvegarde fermée avec ou sans le fichier LOCK."""
+    """Prépare une sauvegarde LevelDB et des exports de deux mondes pour tester l’import local.
+
+    Vérifie le refus sans export lorsque le monde est ouvert, la sélection du bon journal,
+    puis le cumul des piles et la conversion des potions depuis la sauvegarde fermée.
+    Compare les fichiers de la base avant et après chaque lecture de la sauvegarde.
+    """
     if os.name != "nt":
         pytest.skip("La lecture d’un monde fermé utilise le verrou Windows.")
     leveldb = pytest.importorskip("leveldb")
@@ -116,6 +121,7 @@ def test_import_local(run, inventory, tmp_path, monkeypatch, capsys):
     }
     assert {file.name: file.read_bytes() for file in database.iterdir()} == before
 
+    # Simule une base fermée dont le fichier LOCK a disparu.
     (database / "LOCK").unlink(missing_ok=True)
     before = {file.name: file.read_bytes() for file in database.iterdir()}
     assert run("-i", "-l", "Mon monde") == 0
@@ -124,7 +130,10 @@ def test_import_local(run, inventory, tmp_path, monkeypatch, capsys):
 
 
 def test_import_local_sauvegarde_incomplete(run, inventory, tmp_path, monkeypatch, capsys):
-    """Vérifie que l’absence du fichier CURRENT signale son chemin et préserve le stock."""
+    """Tente l’import d’un monde dont le dossier `db` ne contient pas `CURRENT`.
+
+    Vérifie le code d’échec, le chemin signalé et la conservation du stock initial.
+    """
     monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
     database = create_world(tmp_path, "dossier-opaque", "Mon monde")
     database.mkdir()
@@ -137,7 +146,11 @@ def test_import_local_sauvegarde_incomplete(run, inventory, tmp_path, monkeypatc
 
 
 def test_import_local_selectionne_le_monde(run, inventory, tmp_path, monkeypatch, capsys):
-    """Repère le bon dossier par son nom et préserve le stock si la sélection est ambiguë."""
+    """Prépare plusieurs mondes et simule la lecture de leur sauvegarde.
+
+    Vérifie la sélection par nom exact, les diagnostics pour un nom partiel ou une sélection
+    ambiguë et la conservation du stock après ces refus.
+    """
     monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
     source = create_world(tmp_path, "dossier-1", "Mon monde")
     create_world(tmp_path, "dossier-2", "Autre monde")
@@ -172,7 +185,11 @@ def test_import_dedie(run, inventory, monkeypatch, capsys):
         monkeypatch.setenv("POTIONS_BEDROCK_PORT", str(relay.server_port))
 
         def simulate_bedrock():
-            """Lit la commande écrite et simule le journal avec une réponse étrangère, puis la bonne."""
+            """Vérifie la commande envoyée à Alex, puis simule deux réponses dans la console.
+
+            La première porte un autre identifiant. La seconde fournit le stock au premier
+            appel et signale une déconnexion au suivant.
+            """
             command = stdin.write.call_args.args[0]
             prefix, payload = command.split(" ", maxsplit=1)
             identifier, payload = payload.split(" ", maxsplit=1)
@@ -230,9 +247,9 @@ def test_affichage_stock(option, run, capsys, inventory):
     assert run(option) == 0
     assert capsys.readouterr().out == "L’inventaire est vide.\n"
     assert not inventory.exists()
-    write_stock(inventory, {"nether_wart": {"nombre": 2}, "ghast_tear": {"nombre": 1}})
+    write_stock(inventory, {WATER: {"nombre": 2}, "ghast_tear": {"nombre": 1}})
     assert run(option) == 0
-    assert capsys.readouterr().out == "ghast_tear : 1\nnether_wart : 2\n"
+    assert capsys.readouterr().out == "ghast_tear : 1\nwater : 2\n"
 
 
 @pytest.mark.parametrize("option", ["-c", "--clear"])
@@ -246,14 +263,17 @@ def test_vider_inventaire(option, run, inventory, tmp_path):
 
 @pytest.mark.parametrize("option", ["-d", "--delete"])
 def test_retirer_du_stock(option, run, inventory, tmp_path):
-    """Vérifie qu’un retrait partiel conserve le niveau et qu’un retrait total efface l’entrée."""
+    """Prépare un stock avec une potion de niveau 2 et lance deux retraits successifs.
+
+    Vérifie que le retrait partiel conserve le niveau et que le retrait total efface l’entrée.
+    """
     remaining = {"ghast_tear": {"nombre": 1}}
     write_stock(inventory, {**remaining, WATER: {"nombre": 3, "niveau": 2}})
     assert run(option, f"minecraft:{WATER}", "2", recipes=tmp_path / "absent") == 0
     assert json.loads(inventory.read_text(encoding="utf-8")) == {
         **remaining, WATER: {"nombre": 1, "niveau": 2},
     }
-    assert run(option, WATER, "1", recipes=tmp_path / "absent") == 0
+    assert run(option, "water", "1", recipes=tmp_path / "absent") == 0
     assert json.loads(inventory.read_text(encoding="utf-8")) == remaining
 
 
@@ -296,7 +316,9 @@ def test_recherche_ingredients(run, capsys, inventory):
     assert run("-sch", "minecraft:ghast_tear") == 0
     assert capsys.readouterr().out == "ghast_tear\n"
     assert run("-sch", "potion_type:regeneration") == 0
-    assert REGENERATION in capsys.readouterr().out.splitlines()
+    assert capsys.readouterr().out == "regeneration\n"
+    assert run("-sch", "regeneration") == 0
+    assert "regeneration" in capsys.readouterr().out.splitlines()
     assert run("-sch", "water_bottle") == 0
     assert capsys.readouterr().out.splitlines() == ["water_bottle", "water_bottles"]
     assert run("-sch", "ingredient_inconnu") == 0
@@ -359,25 +381,25 @@ def test_liste_et_recettes(run, capsys, inventory):
     consultations préservent le stock.
     """
     assert run("-a", "minecraft:water_bottle", "1") == 0
-    assert run("-am", "water_bottles", "1", "nether_wart", "1", "ghast_tear", "1") == 0
+    assert run("-am", "water", "1", "nether_wart", "1", "ghast_tear", "1") == 0
     assert json.loads(inventory.read_text(encoding="utf-8"))[WATER]["nombre"] == 2
     original = inventory.read_bytes()
     for option in ("--list", "-l"):
         assert run(option) == 0
         assert capsys.readouterr().out.splitlines() == [
-            "potion_type:awkward", "potion_type:mundane", REGENERATION,
+            "awkward", "mundane", "regeneration",
         ]
-    for option, potion in (("--recipes", f"minecraft:{REGENERATION}"), ("-r", REGENERATION)):
+    for option, potion in (("--recipes", f"minecraft:{REGENERATION}"), ("-r", "regeneration")):
         assert run(option, potion) == 0
         assert capsys.readouterr().out.splitlines() == [
-            f"Départ : {WATER}", "  nether_wart → potion_type:awkward",
-            f"  ghast_tear → {REGENERATION}", "Réactifs :", "  ghast_tear : 1", "  nether_wart : 1",
+            "Départ : water", "  nether_wart → awkward",
+            "  ghast_tear → regeneration", "Réactifs :", "  ghast_tear : 1", "  nether_wart : 1",
         ]
     assert inventory.read_bytes() == original
 
-    assert run("-a", "potion_type:awkward", "1") == 0
+    assert run("-a", "awkward", "1") == 0
     assert run("-r", REGENERATION) == 0
-    assert "Départ : potion_type:awkward" in capsys.readouterr().out.splitlines()
+    assert "Départ : awkward" in capsys.readouterr().out.splitlines()
 
 
 def test_recettes_sans_resultat(run, capsys):
@@ -387,7 +409,7 @@ def test_recettes_sans_resultat(run, capsys):
     assert run("-l") == 0
     assert capsys.readouterr().out.strip() == "Aucune potion réalisable."
     assert run("-r", REGENERATION) == 0
-    assert capsys.readouterr().out.strip() == f"Aucune recette réalisable pour {REGENERATION}."
+    assert capsys.readouterr().out.strip() == "Aucune recette réalisable pour regeneration."
 
 
 @pytest.mark.parametrize("option", ["-b", "--brew"])
@@ -404,8 +426,8 @@ def test_brassage_du_lot(option, run, inventory, monkeypatch, capsys):
     })
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
 
-    assert run(option, f"minecraft:{REGENERATION}") == 0
-    assert f"2 × {REGENERATION}" in capsys.readouterr().out
+    assert run(option, "regeneration") == 0
+    assert "2 × regeneration" in capsys.readouterr().out
     assert json.loads(inventory.read_text(encoding="utf-8")) == {
         WATER: {"nombre": 0, "niveau": 1}, "water_bottles": {"nombre": 0},
         awkward: {"nombre": 1, "niveau": 1}, REGENERATION: {"nombre": 3, "niveau": 2},
