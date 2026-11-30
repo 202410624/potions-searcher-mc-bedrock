@@ -8,6 +8,9 @@ version = "0.1.0"
 description = "Assistant de brassage de potions Bedrock"
 requires-python = ">=3.10"
 
+[project.optional-dependencies]
+bedrock-local = ["amulet-leveldb==1.0.7", "nbtlib==2.0.4"]
+
 [project.scripts]
 potions = "assistant_potions.cli:main"
 

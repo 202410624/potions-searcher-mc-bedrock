@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .brassage import Suite, calculer_suites, retraits_brassage
+from .bedrock import import_inventory
 from .catalogue import (
     WATER_BOTTLE_ALIASES, Catalogue, ErreurCatalogue, charger_catalogue, nom_court,
 )
@@ -18,12 +19,14 @@ from .powershell import CommandInstallationError, install_command
 ADD_EXAMPLE = "potions -a ghast_tear 6"
 BATCH_EXAMPLE = "potions -am blaze_powder 3 ghast_tear 6"
 UNKNOWN_INGREDIENT = "l'ingredient que vous avez cherche n'existe pas"
+INVENTORY_USAGE = 'Choisis un seul mode : potions -i -l ["Nom du monde"] ou potions -i -d.'
 COMMANDS = (
     ("--help", "-h", "help", "Afficher l’aide."),
     ("--list", "-l", "list", "Lister les potions réalisables."),
     ("--recipes", "-r", "recipes", "POTION : afficher toutes ses recettes réalisables."),
     ("--brew", "-b", "brew", "POTION : demander la quantité et brasser la potion."),
     ("--show", "-s", "show", "Afficher l’inventaire."),
+    ("--inventaire", "-i", "inventory", "-l [NOM DU MONDE] ou -d : recharger le stock Bedrock."),
     ("--clear", "-c", "clear", "Vider l’inventaire."),
     ("--delete", "-d", "delete", "OBJET QUANTITÉ : retirer un objet du stock."),
     ("--search", "-sch", "search", "INGRÉDIENT : chercher par nom dans le catalogue."),
@@ -47,6 +50,8 @@ def make_parser() -> argparse.ArgumentParser:
             "Exemples :\n"
             "  potions -h\n"
             "  potions -s\n"
+            '  potions -i -l "Mon monde"\n'
+            "  potions -i -d\n"
             "  potions -d ghast_tear 2\n"
             "  potions -c\n"
             "  potions -l\n"
@@ -163,6 +168,17 @@ def main(
         # Seule l’option initiale est analysée par argparse. Le reste forme les données.
         command = parser.parse_args(args[:1]).command
         values = args[1:]
+        # Après l’option d’import, les deux alias désignent la source du stock.
+        world_name = None
+        if command == "inventory":
+            if not values or values[0] not in {"-l", "-d"}:
+                raise CommandError(INVENTORY_USAGE)
+            if len(values) > 1:
+                if values[0] != "-l" or len(values) != 2 or values[1].startswith("-"):
+                    raise CommandError(INVENTORY_USAGE)
+                world_name = values[1].strip()
+                if not world_name:
+                    raise CommandError("Le nom du monde doit contenir au moins un caractère.")
         if command in {"help", "list", "show", "clear", "install"} and values:
             raise CommandError(f"{args[0]} ne prend aucun argument.")
         if command == "help":
@@ -220,6 +236,12 @@ def main(
         if recipes_path is None:
             recipes_path = Path(__file__).resolve().parents[1] / "bedrock-samples-main/behavior_pack/recipes"
         catalogue = charger_catalogue(recipes_path)
+
+        if command == "inventory":
+            name, count, method = import_inventory(values[0], inventory_path, catalogue, world_name=world_name)
+            source = f"du monde « {name} »" if values[0] == "-l" else f"de {name}"
+            print(f"Inventaire {source} importé depuis {method} : {count} objet(s) de brassage.")
+            return 0
 
         if command == "search":
             matching = sorted(name for name in catalogue.ingredients if query in name.casefold())

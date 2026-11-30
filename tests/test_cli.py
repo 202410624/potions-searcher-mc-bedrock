@@ -1,11 +1,18 @@
 """Vérifie les options, les sorties et les effets de bord de la commande `potions`."""
 
 import json
+import os
+from contextlib import closing
+from io import BytesIO, StringIO
 from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from assistant_potions.cli import main
+from assistant_potions.bedrock_relay import BedrockRelay
 from assistant_potions.powershell import ALIAS_MARKER
 
 
@@ -40,6 +47,163 @@ def write_stock(path, records):
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(records), encoding="utf-8")
+
+
+def create_world(directory, folder, name):
+    """Crée les métadonnées et retourne le chemin de la base d’un monde de test."""
+    world = directory / folder
+    world.mkdir()
+    (world / "levelname.txt").write_text(name, encoding="utf-8")
+    return world / "db"
+
+
+@pytest.mark.parametrize("args", [
+    ("-i",), ("-i", "-d", "-l"), ("-i", "-l", "-d"), ("-i", "-l", "-l"), ("-i", "-s"),
+    ("-i", "-d", "Mon monde"),
+])
+def test_mode_inventaire_exclusif(args, run, capsys):
+    """Soumet plusieurs combinaisons invalides et vérifie le code 2 ainsi que le diagnostic."""
+    assert run(*args) == 2
+    assert "Choisis un seul mode" in capsys.readouterr().err
+
+
+def test_import_local(run, inventory, tmp_path, monkeypatch, capsys):
+    """Importe depuis le journal, puis depuis la sauvegarde fermée avec ou sans le fichier LOCK."""
+    if os.name != "nt":
+        pytest.skip("La lecture d’un monde fermé utilise le verrou Windows.")
+    leveldb = pytest.importorskip("leveldb")
+    nbt = pytest.importorskip("nbtlib")
+    monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setenv("POTIONS_BEDROCK_LOGS", str(logs))
+    database = create_world(tmp_path, "dossier-opaque", "Mon monde")
+    stacks = [
+        ["minecraft:ghast_tear", 2], ["minecraft:ghast_tear", 3], ["minecraft:dirt", 4],
+        ["minecraft:air", 0], ["minecraft:potion", 1], ["minecraft:splash_potion", 1],
+    ]
+    items = [
+        nbt.Compound({"Name": nbt.String(name), "Count": nbt.Byte(count), "Damage": nbt.Short(0)})
+        for name, count in stacks
+    ]
+    items[-1]["Damage"] = nbt.Short(30)
+    data = BytesIO()
+    nbt.File({"Inventory": nbt.List[nbt.Compound](items)}).write(data, byteorder="little")
+    write_stock(inventory, {"nether_wart": {"nombre": 9}})
+
+    with closing(leveldb.LevelDB(str(database), True)) as saved:
+        saved.put(b"~local_player", data.getvalue())
+        assert run("--inventaire", "-l", "Mon monde") == 1
+        assert "encore ouvert" in capsys.readouterr().err
+        assert json.loads(inventory.read_text(encoding="utf-8")) == {"nether_wart": {"nombre": 9}}
+
+        exports = [
+            {"request": None, "world": "Mon monde", "items": [["minecraft:ghast_tear", 8]]},
+            {"request": None, "world": "Autre monde", "items": [["minecraft:nether_wart", 4]]},
+        ]
+        lines = [f"[Scripting] POTIONS_INVENTORY {json.dumps(export)}" for export in exports]
+        (logs / "ContentLog.txt").write_text("\n".join(lines), encoding="utf-8")
+        assert run("-i", "-l", "Mon monde") == 0
+        assert "dernier export du journal" in capsys.readouterr().out
+        assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"nombre": 8}}
+
+    before = {file.name: file.read_bytes() for file in database.iterdir()}
+    assert run("-i", "-l") == 0
+    assert "depuis la sauvegarde" in capsys.readouterr().out
+    assert json.loads(inventory.read_text(encoding="utf-8")) == {
+        "ghast_tear": {"nombre": 5}, WATER: {"nombre": 1, "niveau": 1},
+        "splash_potion:strong_regeneration": {"nombre": 1, "niveau": 1},
+    }
+    assert {file.name: file.read_bytes() for file in database.iterdir()} == before
+
+    (database / "LOCK").unlink(missing_ok=True)
+    before = {file.name: file.read_bytes() for file in database.iterdir()}
+    assert run("-i", "-l", "Mon monde") == 0
+    assert "depuis la sauvegarde" in capsys.readouterr().out
+    assert {file.name: file.read_bytes() for file in database.iterdir()} == before
+
+
+def test_import_local_sauvegarde_incomplete(run, inventory, tmp_path, monkeypatch, capsys):
+    """Vérifie que l’absence du fichier CURRENT signale son chemin et préserve le stock."""
+    monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
+    database = create_world(tmp_path, "dossier-opaque", "Mon monde")
+    database.mkdir()
+    write_stock(inventory, {"nether_wart": {"nombre": 9}})
+    initial = inventory.read_bytes()
+
+    assert run("-i", "-l", "Mon monde") == 1
+    assert str(database / "CURRENT") in capsys.readouterr().err
+    assert inventory.read_bytes() == initial
+
+
+def test_import_local_selectionne_le_monde(run, inventory, tmp_path, monkeypatch, capsys):
+    """Repère le bon dossier par son nom et préserve le stock si la sélection est ambiguë."""
+    monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
+    source = create_world(tmp_path, "dossier-1", "Mon monde")
+    create_world(tmp_path, "dossier-2", "Autre monde")
+    reader = Mock(return_value=b"inventaire")
+    monkeypatch.setattr("assistant_potions.bedrock_world.read_player_data", reader)
+    monkeypatch.setattr(
+        "assistant_potions.bedrock_world.decode_player_inventory",
+        Mock(return_value=[["minecraft:ghast_tear", 3]]),
+    )
+
+    assert run("-i", "-l", "Mon monde") == 0
+    reader.assert_called_once_with(source)
+    initial = inventory.read_bytes()
+    assert run("-i", "-l", "Mon") == 1
+    assert "Aucun monde Bedrock trouvé pour « Mon »" in capsys.readouterr().err
+    assert run("-i", "-l") == 1
+    assert "Plusieurs mondes Bedrock trouvés" in capsys.readouterr().err
+    create_world(tmp_path, "dossier-3", "Mon monde")
+    assert run("-i", "-l", "Mon monde") == 1
+    assert "Plusieurs mondes se nomment « Mon monde »" in capsys.readouterr().err
+    assert inventory.read_bytes() == initial
+
+
+def test_import_dedie(run, inventory, monkeypatch, capsys):
+    """Interroge le relais HTTP avec une console Bedrock simulée et vérifie le stock sauvegardé.
+
+    Vérifie que la consultation reste locale et qu’une déconnexion préserve le dernier stock.
+    """
+    with BedrockRelay(0, "Alex") as relay:
+        stdin = Mock()
+        relay.process = SimpleNamespace(stdin=stdin)
+        monkeypatch.setenv("POTIONS_BEDROCK_PORT", str(relay.server_port))
+
+        def simulate_bedrock():
+            """Lit la commande écrite et simule le journal avec une réponse étrangère, puis la bonne."""
+            command = stdin.write.call_args.args[0]
+            prefix, payload = command.split(" ", maxsplit=1)
+            identifier, payload = payload.split(" ", maxsplit=1)
+            assert (prefix, identifier) == ("scriptevent", "potions:inventory")
+            query = json.loads(payload)
+            assert query["player"] == "Alex"
+            if stdin.write.call_count == 1:
+                response = {**query, "items": [["minecraft:nether_wart", 3]]}
+            else:
+                response = {**query, "error": "Le joueur est déconnecté."}
+            relay.process.stdout = StringIO(
+                'POTIONS_INVENTORY {"request":"un-autre-import","items":[]}\n'
+                f"[Scripting] POTIONS_INVENTORY {json.dumps(response)}\n"
+            )
+            relay.read_console()
+
+        stdin.flush.side_effect = simulate_bedrock
+        server = Thread(target=relay.serve_forever, daemon=True)
+        server.start()
+        try:
+            assert run("-s") == 0
+            stdin.write.assert_not_called()
+            assert run("-i", "-d") == 0
+            assert run("--inventaire", "-d") == 1
+        finally:
+            relay.shutdown()
+            server.join()
+
+    assert stdin.write.call_count == 2
+    assert json.loads(inventory.read_text(encoding="utf-8")) == {"nether_wart": {"nombre": 3}}
+    assert "Le joueur est déconnecté." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("option", ["-h", "--help"])
