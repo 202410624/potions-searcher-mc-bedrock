@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "assistant-potions"
 version = "0.1.0"
-description = "Assistant de brassage de potions Bedrock"
+description = "Bedrock Potion Brewing Assistant"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]

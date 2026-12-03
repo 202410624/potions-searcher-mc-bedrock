@@ -1,1 +1,1 @@
-"""Assistant de brassage de potions Bedrock."""
+"""Bedrock potion brewing assistant."""

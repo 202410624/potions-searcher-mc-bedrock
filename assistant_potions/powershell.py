@@ -1,4 +1,4 @@
-"""Installe l’alias `potions` dans les profils PowerShell de l’utilisateur sous Windows."""
+"""Install the `potions` alias in the user's PowerShell profiles on Windows."""
 
 import codecs
 import re
@@ -16,12 +16,12 @@ PROFILE_QUERY = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $PROFILE.Cur
 
 
 class CommandInstallationError(RuntimeError):
-    """Signale un obstacle à l’installation de l’alias dans un profil PowerShell."""
+    """Indicate a failure to install the alias in a PowerShell profile."""
 
 
 def find_launcher() -> Path:
-    """Cherche `potions.exe` à côté du programme lancé, puis dans le dossier des scripts
-    Python. Lève CommandInstallationError si aucun fichier ne correspond.
+    """Find `potions.exe` beside the running program or in the Python scripts directory.
+    Raise `CommandInstallationError` if no launcher exists.
     """
     candidates = (
         Path(sys.argv[0]).absolute().with_name("potions.exe"),
@@ -31,14 +31,13 @@ def find_launcher() -> Path:
         if launcher.is_file():
             return launcher
     raise CommandInstallationError(
-        "potions.exe est introuvable. Installe le projet dans cet environnement Python."
+        "Could not find potions.exe. Install the project in this Python environment."
     )
 
 
 def find_profiles() -> list[Path]:
-    """Interroge les versions de PowerShell disponibles pour obtenir les chemins distincts des
-    profils de l’utilisateur communs à tous les hôtes. Lève CommandInstallationError si aucun
-    shell n’est disponible ou si une requête échoue ou renvoie un chemin non absolu.
+    """Query available PowerShell installations for distinct user profile paths.
+    Raise `CommandInstallationError` if no shell is available or a query fails.
     """
     profiles = []
     for name in ("powershell.exe", "pwsh.exe"):
@@ -52,22 +51,21 @@ def find_profiles() -> list[Path]:
             )
         except (OSError, subprocess.SubprocessError, UnicodeError) as error:
             raise CommandInstallationError(
-                f"Impossible de localiser le profil de {name}."
+                f"Could not locate the {name} profile."
             ) from error
         profile = Path(result.stdout.strip().lstrip("\ufeff"))
         if not profile.is_absolute():
-            raise CommandInstallationError(f"Chemin du profil de {name} invalide.")
+            raise CommandInstallationError(f"Invalid path for the {name} profile.")
         if profile not in profiles:
             profiles.append(profile)
     if not profiles:
-        raise CommandInstallationError("PowerShell est introuvable.")
+        raise CommandInstallationError("Could not find PowerShell.")
     return profiles
 
 
 def update_profile(profile: Path, launcher: Path) -> None:
-    """Ajoute ou actualise l’alias marqué dans un profil non signé, en échappant le chemin et
-    en reprenant ses fins de ligne. Remplace le fichier en cas de changement et lève
-    CommandInstallationError si le profil est signé.
+    """Add or update the managed alias while preserving the profile's line endings.
+    Escape the launcher path and raise `CommandInstallationError` for signed profiles.
     """
     try:
         original = profile.read_bytes()
@@ -83,15 +81,15 @@ def update_profile(profile: Path, launcher: Path) -> None:
 
     content = original.decode(encoding)
     if "# SIG # Begin signature block" in content:
-        raise CommandInstallationError(f"Le profil est signé : {profile}")
+        raise CommandInstallationError(f"The profile is signed: {profile}")
 
     line_break = re.search(r"\r\n|\n|\r", content)
     newline = line_break.group() if line_break else "\r\n"
-    # Les apostrophes typographiques sont aussi des délimiteurs pour PowerShell.
+    # PowerShell treats curly quotes as delimiters too.
     target = re.sub("['‘’]", lambda match: match.group() * 2, str(launcher))
     alias = f"{ALIAS_PREFIX}'{target}' {ALIAS_MARKER}{newline}"
 
-    # Remplace la première ligne gérée par l’assistant et élimine ses doublons.
+    # Replace the first managed alias and discard duplicates.
     lines = []
     installed = False
     for line in content.splitlines(keepends=True):
@@ -110,7 +108,7 @@ def update_profile(profile: Path, launcher: Path) -> None:
     if updated == content:
         return
 
-    # Windows PowerShell reconnaît l’UTF-8 avec BOM lorsque le profil contient des accents.
+    # Windows PowerShell detects UTF-8 with a BOM when the alias includes non-ASCII characters.
     if encoding == "utf-8" and not alias.isascii():
         encoding = "utf-8-sig"
     profile.parent.mkdir(parents=True, exist_ok=True)
@@ -126,12 +124,11 @@ def update_profile(profile: Path, launcher: Path) -> None:
 
 
 def install_command() -> list[Path]:
-    """Sous Windows, détecte le lanceur et les profils, installe l’alias dans chacun et
-    retourne les chemins traités. Signale les échecs d’installation avec
-    CommandInstallationError.
+    """Install the alias on Windows and return the updated profile paths.
+    Raise `CommandInstallationError` if installation fails.
     """
     if sys.platform != "win32":
-        raise CommandInstallationError("Cette option est prévue pour PowerShell sous Windows.")
+        raise CommandInstallationError("This option requires PowerShell on Windows.")
     launcher = find_launcher()
     profiles = find_profiles()
     for profile in profiles:
@@ -139,6 +136,6 @@ def install_command() -> list[Path]:
             update_profile(profile, launcher)
         except (OSError, UnicodeError) as error:
             raise CommandInstallationError(
-                f"Impossible de modifier le profil PowerShell {profile} : {error}"
+                f"Could not update PowerShell profile {profile}: {error}"
             ) from error
     return profiles

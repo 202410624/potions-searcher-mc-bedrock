@@ -1,4 +1,4 @@
-"""Vérifie les options, les sorties et les effets de bord de la commande `potions`."""
+"""Verify commands, terminal output, and inventory side effects."""
 
 import json
 import os
@@ -19,38 +19,32 @@ from assistant_potions.powershell import ALIAS_MARKER
 RECIPES = Path(__file__).resolve().parents[1] / "bedrock-samples-main/behavior_pack/recipes"
 WATER = "potion_type:water"
 REGENERATION = "potion_type:regeneration"
-UNKNOWN_INGREDIENT = "l'ingredient que vous avez cherche n'existe pas"
+UNKNOWN_INGREDIENT = "Unknown ingredient"
 
 
 @pytest.fixture
 def inventory(tmp_path):
-    """Fournit le chemin d’un inventaire dans le dossier temporaire du test."""
-    return tmp_path / ".potions" / "inventaire.json"
+    """Provide an inventory path under the test's temporary directory."""
+    return tmp_path / ".potions" / "inventory.json"
 
 
 @pytest.fixture
 def run(inventory):
-    """Fournit un appel à la commande qui utilise l’inventaire temporaire du test et accepte
-    un catalogue de remplacement.
-    """
+    """Provide a command runner with an isolated inventory and replaceable recipes."""
     def invoke(*args, recipes=RECIPES):
-        """Transmet les arguments et les chemins injectés à `main`, puis retourne son code de
-        sortie.
-        """
-        return main(args, chemin_inventaire=inventory, dossier_recettes=recipes)
+        """Call `main` with the test paths and return its exit code."""
+        return main(args, inventory_path=inventory, recipes_path=recipes)
     return invoke
 
 
 def write_stock(path, records):
-    """Prépare un inventaire de test en créant son dossier et en écrivant les entrées JSON
-    fournies.
-    """
+    """Create a test inventory file from the supplied records."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(records), encoding="utf-8")
 
 
 def create_world(directory, folder, name):
-    """Crée les métadonnées et retourne le chemin de la base d’un monde de test."""
+    """Create world metadata and return the database directory."""
     world = directory / folder
     world.mkdir()
     (world / "levelname.txt").write_text(name, encoding="utf-8")
@@ -59,30 +53,27 @@ def create_world(directory, folder, name):
 
 @pytest.mark.parametrize("args", [
     ("-i",), ("-i", "-d", "-l"), ("-i", "-l", "-d"), ("-i", "-l", "-l"), ("-i", "-s"),
-    ("-i", "-d", "Mon monde"),
+    ("-i", "-d", "My World"),
 ])
-def test_mode_inventaire_exclusif(args, run, capsys):
-    """Soumet plusieurs combinaisons invalides et vérifie le code 2 ainsi que le diagnostic."""
+def test_exclusive_inventory_mode(args, run, capsys):
+    """Verify that conflicting import modes return exit code 2 and a diagnostic."""
     assert run(*args) == 2
-    assert "Choisis un seul mode" in capsys.readouterr().err
+    assert "Choose one mode" in capsys.readouterr().err
 
 
-def test_import_local(run, inventory, tmp_path, monkeypatch, capsys):
-    """Prépare une sauvegarde LevelDB et des exports de deux mondes pour tester l’import local.
-
-    Vérifie le refus sans export lorsque le monde est ouvert, la sélection du bon journal,
-    puis le cumul des piles et la conversion des potions depuis la sauvegarde fermée.
-    Compare les fichiers de la base avant et après chaque lecture de la sauvegarde.
+def test_local_import(run, inventory, tmp_path, monkeypatch, capsys):
+    """Check local imports from the matching export log and a closed world save.
+    Verify that reading either source leaves the world database unchanged.
     """
     if os.name != "nt":
-        pytest.skip("La lecture d’un monde fermé utilise le verrou Windows.")
+        pytest.skip("Reading a closed world requires Windows file locking.")
     leveldb = pytest.importorskip("leveldb")
     nbt = pytest.importorskip("nbtlib")
     monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
     logs = tmp_path / "logs"
     logs.mkdir()
     monkeypatch.setenv("POTIONS_BEDROCK_LOGS", str(logs))
-    database = create_world(tmp_path, "dossier-opaque", "Mon monde")
+    database = create_world(tmp_path, "opaque-folder", "My World")
     stacks = [
         ["minecraft:ghast_tear", 2], ["minecraft:ghast_tear", 3], ["minecraft:dirt", 4],
         ["minecraft:air", 0], ["minecraft:potion", 1], ["minecraft:splash_potion", 1],
@@ -94,101 +85,89 @@ def test_import_local(run, inventory, tmp_path, monkeypatch, capsys):
     items[-1]["Damage"] = nbt.Short(30)
     data = BytesIO()
     nbt.File({"Inventory": nbt.List[nbt.Compound](items)}).write(data, byteorder="little")
-    write_stock(inventory, {"nether_wart": {"nombre": 9}})
+    write_stock(inventory, {"nether_wart": {"quantity": 9}})
 
     with closing(leveldb.LevelDB(str(database), True)) as saved:
         saved.put(b"~local_player", data.getvalue())
-        assert run("--inventaire", "-l", "Mon monde") == 1
-        assert "encore ouvert" in capsys.readouterr().err
-        assert json.loads(inventory.read_text(encoding="utf-8")) == {"nether_wart": {"nombre": 9}}
+        assert run("--inventory", "-l", "My World") == 1
+        assert "still open" in capsys.readouterr().err
+        assert json.loads(inventory.read_text(encoding="utf-8")) == {"nether_wart": {"quantity": 9}}
 
         exports = [
-            {"request": None, "world": "Mon monde", "items": [["minecraft:ghast_tear", 8]]},
-            {"request": None, "world": "Autre monde", "items": [["minecraft:nether_wart", 4]]},
+            {"request": None, "world": "My World", "items": [["minecraft:ghast_tear", 8]]},
+            {"request": None, "world": "Other World", "items": [["minecraft:nether_wart", 4]]},
         ]
         lines = [f"[Scripting] POTIONS_INVENTORY {json.dumps(export)}" for export in exports]
         (logs / "ContentLog.txt").write_text("\n".join(lines), encoding="utf-8")
-        assert run("-i", "-l", "Mon monde") == 0
-        assert "dernier export du journal" in capsys.readouterr().out
-        assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"nombre": 8}}
+        assert run("-i", "-l", "My World") == 0
+        assert "latest export in the log" in capsys.readouterr().out
+        assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"quantity": 8}}
 
     before = {file.name: file.read_bytes() for file in database.iterdir()}
     assert run("-i", "-l") == 0
-    assert "depuis la sauvegarde" in capsys.readouterr().out
+    assert "from the world save" in capsys.readouterr().out
     assert json.loads(inventory.read_text(encoding="utf-8")) == {
-        "ghast_tear": {"nombre": 5}, WATER: {"nombre": 1, "niveau": 1},
-        "splash_potion:strong_regeneration": {"nombre": 1, "niveau": 1},
+        "ghast_tear": {"quantity": 5}, WATER: {"quantity": 1, "level": 1},
+        "splash_potion:strong_regeneration": {"quantity": 1, "level": 1},
     }
     assert {file.name: file.read_bytes() for file in database.iterdir()} == before
 
-    # Simule une base fermée dont le fichier LOCK a disparu.
+    # Simulate a closed database with no LOCK file.
     (database / "LOCK").unlink(missing_ok=True)
     before = {file.name: file.read_bytes() for file in database.iterdir()}
-    assert run("-i", "-l", "Mon monde") == 0
-    assert "depuis la sauvegarde" in capsys.readouterr().out
+    assert run("-i", "-l", "My World") == 0
+    assert "from the world save" in capsys.readouterr().out
     assert {file.name: file.read_bytes() for file in database.iterdir()} == before
 
 
-def test_import_local_sauvegarde_incomplete(run, inventory, tmp_path, monkeypatch, capsys):
-    """Tente l’import d’un monde dont le dossier `db` ne contient pas `CURRENT`.
-
-    Vérifie le code d’échec, le chemin signalé et la conservation du stock initial.
-    """
+def test_local_import_with_incomplete_save(run, inventory, tmp_path, monkeypatch, capsys):
+    """Verify that a missing database marker is reported without replacing the stock."""
     monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
-    database = create_world(tmp_path, "dossier-opaque", "Mon monde")
+    database = create_world(tmp_path, "opaque-folder", "My World")
     database.mkdir()
-    write_stock(inventory, {"nether_wart": {"nombre": 9}})
+    write_stock(inventory, {"nether_wart": {"quantity": 9}})
     initial = inventory.read_bytes()
 
-    assert run("-i", "-l", "Mon monde") == 1
+    assert run("-i", "-l", "My World") == 1
     assert str(database / "CURRENT") in capsys.readouterr().err
     assert inventory.read_bytes() == initial
 
 
-def test_import_local_selectionne_le_monde(run, inventory, tmp_path, monkeypatch, capsys):
-    """Prépare plusieurs mondes et simule la lecture de leur sauvegarde.
-
-    Vérifie la sélection par nom exact, les diagnostics pour un nom partiel ou une sélection
-    ambiguë et la conservation du stock après ces refus.
-    """
+def test_local_import_selects_world(run, inventory, tmp_path, monkeypatch, capsys):
+    """Verify exact world selection and preserve stock after ambiguous or partial matches."""
     monkeypatch.setenv("POTIONS_BEDROCK_WORLDS", str(tmp_path))
-    source = create_world(tmp_path, "dossier-1", "Mon monde")
-    create_world(tmp_path, "dossier-2", "Autre monde")
-    reader = Mock(return_value=b"inventaire")
+    source = create_world(tmp_path, "folder-1", "My World")
+    create_world(tmp_path, "folder-2", "Other World")
+    reader = Mock(return_value=b"inventory")
     monkeypatch.setattr("assistant_potions.bedrock_world.read_player_data", reader)
     monkeypatch.setattr(
         "assistant_potions.bedrock_world.decode_player_inventory",
         Mock(return_value=[["minecraft:ghast_tear", 3]]),
     )
 
-    assert run("-i", "-l", "Mon monde") == 0
+    assert run("-i", "-l", "My World") == 0
     reader.assert_called_once_with(source)
     initial = inventory.read_bytes()
-    assert run("-i", "-l", "Mon") == 1
-    assert "Aucun monde Bedrock trouvé pour « Mon »" in capsys.readouterr().err
+    assert run("-i", "-l", "My") == 1
+    assert "No Bedrock world found for 'My'" in capsys.readouterr().err
     assert run("-i", "-l") == 1
-    assert "Plusieurs mondes Bedrock trouvés" in capsys.readouterr().err
-    create_world(tmp_path, "dossier-3", "Mon monde")
-    assert run("-i", "-l", "Mon monde") == 1
-    assert "Plusieurs mondes se nomment « Mon monde »" in capsys.readouterr().err
+    assert "Multiple Bedrock worlds found" in capsys.readouterr().err
+    create_world(tmp_path, "folder-3", "My World")
+    assert run("-i", "-l", "My World") == 1
+    assert "Multiple worlds are named 'My World'" in capsys.readouterr().err
     assert inventory.read_bytes() == initial
 
 
-def test_import_dedie(run, inventory, monkeypatch, capsys):
-    """Interroge le relais HTTP avec une console Bedrock simulée et vérifie le stock sauvegardé.
-
-    Vérifie que la consultation reste locale et qu’une déconnexion préserve le dernier stock.
-    """
+def test_dedicated_server_import(run, inventory, monkeypatch, capsys):
+    """Check dedicated imports with a simulated server console and player disconnect."""
     with BedrockRelay(0, "Alex") as relay:
         stdin = Mock()
         relay.process = SimpleNamespace(stdin=stdin)
         monkeypatch.setenv("POTIONS_BEDROCK_PORT", str(relay.server_port))
 
         def simulate_bedrock():
-            """Vérifie la commande envoyée à Alex, puis simule deux réponses dans la console.
-
-            La première porte un autre identifiant. La seconde fournit le stock au premier
-            appel et signale une déconnexion au suivant.
+            """Verify the request for Alex and simulate two console responses.
+            Include an unrelated request ID to exercise response matching.
             """
             command = stdin.write.call_args.args[0]
             prefix, payload = command.split(" ", maxsplit=1)
@@ -199,9 +178,9 @@ def test_import_dedie(run, inventory, monkeypatch, capsys):
             if stdin.write.call_count == 1:
                 response = {**query, "items": [["minecraft:nether_wart", 3]]}
             else:
-                response = {**query, "error": "Le joueur est déconnecté."}
+                response = {**query, "error": "The player is offline."}
             relay.process.stdout = StringIO(
-                'POTIONS_INVENTORY {"request":"un-autre-import","items":[]}\n'
+                'POTIONS_INVENTORY {"request":"another-import","items":[]}\n'
                 f"[Scripting] POTIONS_INVENTORY {json.dumps(response)}\n"
             )
             relay.read_console()
@@ -219,59 +198,67 @@ def test_import_dedie(run, inventory, monkeypatch, capsys):
             server.join()
 
     assert stdin.write.call_count == 2
-    assert json.loads(inventory.read_text(encoding="utf-8")) == {"nether_wart": {"nombre": 3}}
-    assert "Le joueur est déconnecté." in capsys.readouterr().err
+    assert json.loads(inventory.read_text(encoding="utf-8")) == {"nether_wart": {"quantity": 3}}
+    assert "The player is offline." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("option", ["-h", "--help"])
-def test_aide_et_stock(option, run, capsys):
-    """Appelle les deux variantes de l’aide et vérifie le succès ainsi que la présence des
-    options, des arguments et des exemples.
-    """
+def test_help_and_examples(option, run, capsys):
+    """Verify command help, flags, and examples."""
     assert run(option) == 0
     output = capsys.readouterr().out
     for flag in ("--help", "-h", "--list", "-l", "--show", "-s", "--recipes", "-r",
                  "--search", "-sch", "--add", "-a", "--add_multiple", "-am", "--install",
-                 "--clear", "-c", "--delete", "-d"):
+                 "--clear", "-c", "--delete", "-d", "--inventory", "-i"):
         assert flag in output
-    assert "POTION" in output and "OBJET QUANTITÉ" in output
+    assert "POTION" in output and "ITEM QUANTITY" in output
     assert "potions -a ghast_tear 6" in output
     assert "potions -am blaze_powder 3 ghast_tear 6" in output
 
 
 @pytest.mark.parametrize("option", ["-s", "--show"])
-def test_affichage_stock(option, run, capsys, inventory):
-    """Affiche d’abord un inventaire absent et vérifie qu’il reste absent. Écrit ensuite deux
-    entrées et vérifie leur affichage trié avec les deux variantes de la commande.
-    """
+def test_show_stock(option, run, capsys, inventory):
+    """Verify empty and sorted inventory output with both show options."""
     assert run(option) == 0
-    assert capsys.readouterr().out == "L’inventaire est vide.\n"
+    assert capsys.readouterr().out == "The inventory is empty.\n"
     assert not inventory.exists()
-    write_stock(inventory, {WATER: {"nombre": 2}, "ghast_tear": {"nombre": 1}})
+    write_stock(inventory, {WATER: {"quantity": 2}, "ghast_tear": {"quantity": 1}})
     assert run(option) == 0
     assert capsys.readouterr().out == "ghast_tear : 1\nwater : 2\n"
 
 
+def test_default_inventory_reads_legacy_file(tmp_path, monkeypatch, capsys):
+    """Read and update existing stock when the original default filename is present."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    legacy_path = tmp_path / ".potions" / "inventaire.json"
+    write_stock(legacy_path, {"ghast_tear": {"nombre": 2}})
+
+    assert main(["--show"]) == 0
+    assert capsys.readouterr().out == "ghast_tear : 2\n"
+    assert main(["--delete", "ghast_tear", "1"]) == 0
+    assert json.loads(legacy_path.read_text(encoding="utf-8")) == {
+        "ghast_tear": {"quantity": 1},
+    }
+    assert not legacy_path.with_name("inventory.json").exists()
+
+
 @pytest.mark.parametrize("option", ["-c", "--clear"])
-def test_vider_inventaire(option, run, inventory, tmp_path):
-    """Vide un stock sans catalogue et vérifie qu’une deuxième commande réussit aussi."""
-    write_stock(inventory, {WATER: {"nombre": 2}, "ghast_tear": {"nombre": 1}})
+def test_clear_inventory(option, run, inventory, tmp_path):
+    """Verify that clearing inventory works without a catalogue and can be repeated."""
+    write_stock(inventory, {WATER: {"quantity": 2}, "ghast_tear": {"quantity": 1}})
     for _ in range(2):
         assert run(option, recipes=tmp_path / "absent") == 0
         assert json.loads(inventory.read_text(encoding="utf-8")) == {}
 
 
 @pytest.mark.parametrize("option", ["-d", "--delete"])
-def test_retirer_du_stock(option, run, inventory, tmp_path):
-    """Prépare un stock avec une potion de niveau 2 et lance deux retraits successifs.
-
-    Vérifie que le retrait partiel conserve le niveau et que le retrait total efface l’entrée.
-    """
-    remaining = {"ghast_tear": {"nombre": 1}}
-    write_stock(inventory, {**remaining, WATER: {"nombre": 3, "niveau": 2}})
+def test_delete_from_stock(option, run, inventory, tmp_path):
+    """Verify partial and full withdrawals, including preservation of the potion level."""
+    remaining = {"ghast_tear": {"quantity": 1}}
+    write_stock(inventory, {**remaining, WATER: {"quantity": 3, "level": 2}})
     assert run(option, f"minecraft:{WATER}", "2", recipes=tmp_path / "absent") == 0
     assert json.loads(inventory.read_text(encoding="utf-8")) == {
-        **remaining, WATER: {"nombre": 1, "niveau": 2},
+        **remaining, WATER: {"quantity": 1, "level": 2},
     }
     assert run(option, "water", "1", recipes=tmp_path / "absent") == 0
     assert json.loads(inventory.read_text(encoding="utf-8")) == remaining
@@ -285,32 +272,28 @@ def test_retirer_du_stock(option, run, inventory, tmp_path):
     (("-d", "ghast_tear", "2"), 1),
     (("-d", "nether_wart", "1"), 1),
 ])
-def test_suppression_refusee(args, code, run, inventory):
-    """Vérifie que les refus de saisie ou de stock laissent le fichier intact."""
-    write_stock(inventory, {"ghast_tear": {"nombre": 1}})
+def test_rejected_deletion(args, code, run, inventory):
+    """Verify that invalid or excessive deletions leave inventory unchanged."""
+    write_stock(inventory, {"ghast_tear": {"quantity": 1}})
     original = inventory.read_bytes()
     assert run(*args) == code
     assert inventory.read_bytes() == original
 
 
-def test_ajouts_valides(run, inventory):
-    """Ajoute des réactifs seuls et par lots avec les alias longs et courts. Vérifie la
-    normalisation du préfixe et le cumul des quantités dans le JSON.
-    """
+def test_valid_additions(run, inventory):
+    """Verify prefix normalization and accumulation for individual and batch additions."""
     assert run("--add", "minecraft:ghast_tear", "6") == 0
     assert run("-a", "ghast_tear", "1") == 0
-    assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"nombre": 7}}
+    assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"quantity": 7}}
     assert run("--add_multiple", "blaze_powder", "3", "ghast_tear", "6", "ghast_tear", "2") == 0
     assert run("-am", "blaze_powder", "1") == 0
     assert json.loads(inventory.read_text(encoding="utf-8")) == {
-        "blaze_powder": {"nombre": 4}, "ghast_tear": {"nombre": 15}
+        "blaze_powder": {"quantity": 4}, "ghast_tear": {"quantity": 15}
     }
 
 
-def test_recherche_ingredients(run, capsys, inventory):
-    """Recherche par fragment ou identifiant complet dans le catalogue avec un inventaire absent.
-    Vérifie qu’afficher les correspondances ou leur absence ne crée pas l’inventaire.
-    """
+def test_ingredient_search(run, capsys, inventory):
+    """Verify case-insensitive searches that leave missing inventory files absent."""
     assert run("--search", "GHAST") == 0
     assert capsys.readouterr().out == "ghast_tear\n"
     assert run("-sch", "minecraft:ghast_tear") == 0
@@ -321,18 +304,16 @@ def test_recherche_ingredients(run, capsys, inventory):
     assert "regeneration" in capsys.readouterr().out.splitlines()
     assert run("-sch", "water_bottle") == 0
     assert capsys.readouterr().out.splitlines() == ["water_bottle", "water_bottles"]
-    assert run("-sch", "ingredient_inconnu") == 0
-    assert "Aucun ingrédient trouvé" in capsys.readouterr().out
+    assert run("-sch", "unknown_ingredient") == 0
+    assert "No ingredients found" in capsys.readouterr().out
     assert not inventory.exists()
 
 
 @pytest.mark.parametrize(("option", "example"), [
     ("-a", "potions -a ghast_tear 6"), ("-am", "potions -am blaze_powder 3 ghast_tear 6"),
 ])
-def test_exemples_ajouts(option, example, run, capsys, inventory):
-    """Lance chaque option d’ajout sans argument et vérifie le code 2, l’exemple affiché,
-    l’aide unique et l’absence de fichier créé.
-    """
+def test_addition_examples(option, example, run, capsys, inventory):
+    """Verify that missing add arguments show one example and one help message."""
     assert run(option) == 2
     output = capsys.readouterr()
     assert output.out.strip() == example
@@ -348,41 +329,33 @@ def test_exemples_ajouts(option, example, run, capsys, inventory):
     ("--lis",), ("--",), ("-ll",), ("-aa", "ghast_tear", "1"),
     ("--search",), ("-sch", "minecraft:"), ("-sch", "ghast", "tear"),
 ])
-def test_ajouts_et_syntaxes_invalides(args, run, capsys, inventory):
-    """Soumet des arguments ou des options invalides et vérifie le code 2, l’affichage unique
-    de l’aide et l’absence de fichier créé.
-    """
+def test_invalid_additions_and_syntax(args, run, capsys, inventory):
+    """Verify that invalid syntax returns exit code 2 and prints help once."""
     assert run(*args) == 2
     assert capsys.readouterr().err.count("usage:") == 1
     assert not inventory.exists()
 
 
-def test_lots_partiels(run, capsys, inventory):
-    """Soumet un lot mixte et vérifie le code 2, le cumul des paires valides et les
-    avertissements suivis de l’aide. Vérifie ensuite qu’un lot entièrement invalide laisse le
-    fichier intact.
-    """
+def test_partial_batches(run, capsys, inventory):
+    """Verify that valid pairs from a mixed batch persist while rejected pairs produce warnings."""
     assert run("-am", "ghast_tear", "2", "Ghast_Tear", "1", "blaze_powder", "-1",
                "nether_wart", "0", "sugar", "1.5", "ghast_tear", "3", "redstone") == 2
-    assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"nombre": 5}}
+    assert json.loads(inventory.read_text(encoding="utf-8")) == {"ghast_tear": {"quantity": 5}}
     lines = capsys.readouterr().err.splitlines()
-    assert len([line for line in lines[:5] if line.startswith("Avertissement")]) == 5
+    assert len([line for line in lines[:5] if line.startswith("Warning")]) == 5
     assert UNKNOWN_INGREDIENT in lines[0]
     assert [index for index, line in enumerate(lines) if line.startswith("usage:")] == [5]
 
     original = inventory.read_bytes()
-    assert run("-am", "sugar", "x", "poudre", "2") == 2
+    assert run("-am", "sugar", "x", "powder", "2") == 2
     assert inventory.read_bytes() == original
 
 
-def test_liste_et_recettes(run, capsys, inventory):
-    """Prépare un stock permettant le brassage de régénération, puis vérifie la liste triée et
-    chaque ligne de la recette avec les deux variantes des options. Vérifie aussi que les
-    consultations préservent le stock.
-    """
+def test_list_and_recipes(run, capsys, inventory):
+    """Verify the sorted potion list and detailed recipe output without changing inventory."""
     assert run("-a", "minecraft:water_bottle", "1") == 0
     assert run("-am", "water", "1", "nether_wart", "1", "ghast_tear", "1") == 0
-    assert json.loads(inventory.read_text(encoding="utf-8"))[WATER]["nombre"] == 2
+    assert json.loads(inventory.read_text(encoding="utf-8"))[WATER]["quantity"] == 2
     original = inventory.read_bytes()
     for option in ("--list", "-l"):
         assert run(option) == 0
@@ -392,56 +365,49 @@ def test_liste_et_recettes(run, capsys, inventory):
     for option, potion in (("--recipes", f"minecraft:{REGENERATION}"), ("-r", "regeneration")):
         assert run(option, potion) == 0
         assert capsys.readouterr().out.splitlines() == [
-            "Départ : water", "  nether_wart → awkward",
-            "  ghast_tear → regeneration", "Réactifs :", "  ghast_tear : 1", "  nether_wart : 1",
+            "Start: water", "  nether_wart → awkward",
+            "  ghast_tear → regeneration", "Reagents:", "  ghast_tear : 1", "  nether_wart : 1",
         ]
     assert inventory.read_bytes() == original
 
     assert run("-a", "awkward", "1") == 0
     assert run("-r", REGENERATION) == 0
-    assert "Départ : awkward" in capsys.readouterr().out.splitlines()
+    assert "Start: awkward" in capsys.readouterr().out.splitlines()
 
 
-def test_recettes_sans_resultat(run, capsys):
-    """Consulte les brassages avec un stock vide et vérifie le succès et les messages
-    d’absence de résultat pour la liste et la potion ciblée.
-    """
+def test_no_available_recipes(run, capsys):
+    """Verify successful responses when no potion or recipe is available."""
     assert run("-l") == 0
-    assert capsys.readouterr().out.strip() == "Aucune potion réalisable."
+    assert capsys.readouterr().out.strip() == "You cannot brew any potions with this inventory."
     assert run("-r", REGENERATION) == 0
-    assert capsys.readouterr().out.strip() == "Aucune recette réalisable pour regeneration."
+    assert capsys.readouterr().out.strip() == "No available recipes for regeneration."
 
 
 @pytest.mark.parametrize("option", ["-b", "--brew"])
-def test_brassage_du_lot(option, run, inventory, monkeypatch, capsys):
-    """Brasse deux potions avec de l’eau stockée sous deux noms et une seule potion intermédiaire.
-    Vérifie le retrait de l’eau et des réactifs, le cumul sans changement de niveau et la
-    conservation de la potion intermédiaire.
-    """
+def test_brew_batch(option, run, inventory, monkeypatch, capsys):
+    """Brew a batch using two water aliases, preserving levels and intermediate potions."""
     awkward = "potion_type:awkward"
     write_stock(inventory, {
-        WATER: {"nombre": 1}, "water_bottles": {"nombre": 1},
-        awkward: {"nombre": 1}, REGENERATION: {"nombre": 1, "niveau": 2},
-        "nether_wart": {"nombre": 3}, "ghast_tear": {"nombre": 2},
+        WATER: {"quantity": 1}, "water_bottles": {"quantity": 1},
+        awkward: {"quantity": 1}, REGENERATION: {"quantity": 1, "level": 2},
+        "nether_wart": {"quantity": 3}, "ghast_tear": {"quantity": 2},
     })
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
 
     assert run(option, "regeneration") == 0
     assert "2 × regeneration" in capsys.readouterr().out
     assert json.loads(inventory.read_text(encoding="utf-8")) == {
-        WATER: {"nombre": 0, "niveau": 1}, "water_bottles": {"nombre": 0},
-        awkward: {"nombre": 1, "niveau": 1}, REGENERATION: {"nombre": 3, "niveau": 2},
-        "nether_wart": {"nombre": 1}, "ghast_tear": {"nombre": 0},
+        WATER: {"quantity": 0, "level": 1}, "water_bottles": {"quantity": 0},
+        awkward: {"quantity": 1, "level": 1}, REGENERATION: {"quantity": 3, "level": 2},
+        "nether_wart": {"quantity": 1}, "ghast_tear": {"quantity": 0},
     }
 
 
 @pytest.mark.parametrize(("quantity", "expected_code"), [("2", 1), ("0", 2), ("abc", 2)])
-def test_brassage_refuse_sans_modifier_le_stock(quantity, expected_code, run, inventory, monkeypatch):
-    """Prépare de quoi brasser une potion, puis soumet un lot trop grand ou une quantité invalide.
-    Vérifie le code de refus et la conservation du JSON à l’identique.
-    """
-    write_stock(inventory, {WATER: {"nombre": 2}, "nether_wart": {"nombre": 2},
-                            "ghast_tear": {"nombre": 1}})
+def test_rejected_batch_preserves_stock(quantity, expected_code, run, inventory, monkeypatch):
+    """Verify that invalid quantities and excessive batches preserve the JSON file."""
+    write_stock(inventory, {WATER: {"quantity": 2}, "nether_wart": {"quantity": 2},
+                            "ghast_tear": {"quantity": 1}})
     original = inventory.read_bytes()
     monkeypatch.setattr("builtins.input", lambda prompt: quantity)
 
@@ -450,23 +416,18 @@ def test_brassage_refuse_sans_modifier_le_stock(quantity, expected_code, run, in
 
 
 @pytest.mark.parametrize("args", [
-    ("-r",), ("-r", "potion_type:inconnue"), ("-r", WATER, "potion_type:speed"),
+    ("-r",), ("-r", "potion_type:unknown"), ("-r", WATER, "potion_type:speed"),
 ])
-def test_recettes_invalides(args, run, capsys):
-    """Demande une recette sans cible, avec une cible inconnue ou avec deux cibles. Vérifie le
-    code 2, le message d’erreur et l’affichage unique de l’aide.
-    """
+def test_invalid_recipe_requests(args, run, capsys):
+    """Verify errors for missing, unknown, and excess recipe targets."""
     assert run(*args) == 2
     errors = capsys.readouterr().err
-    assert "Erreur" in errors
+    assert "Error" in errors
     assert errors.count("usage:") == 1
 
 
-def test_catalogue_absent(run, tmp_path, inventory, capsys):
-    """Injecte un dossier absent et vérifie que les commandes qui exigent un catalogue
-    échouent avec un diagnostic. Vérifie que l’aide et la consultation du stock réussissent
-    sans créer d’inventaire.
-    """
+def test_missing_catalogue(run, tmp_path, inventory, capsys):
+    """Verify which commands require a catalogue and which run without it."""
     directory = tmp_path / "absent"
     for args in (("-l",), ("-r", WATER), ("-a", "ghast_tear", "1"), ("-sch", "ghast")):
         assert run(*args, recipes=directory) == 1
@@ -477,46 +438,37 @@ def test_catalogue_absent(run, tmp_path, inventory, capsys):
     assert not inventory.exists()
 
 
-def test_inventaire_corrompu(run, inventory, capsys):
-    """Écrit du JSON incomplet, puis vérifie que la lecture et l’ajout signalent une erreur
-    d’inventaire et que le fichier conserve son contenu.
-    """
+def test_corrupt_inventory(run, inventory, capsys):
+    """Verify that reading and updating corrupt JSON reports errors without changing the file."""
     inventory.parent.mkdir()
     inventory.write_bytes(b"{")
     assert run("-s") == 1
-    assert "inventaire" in capsys.readouterr().err
+    assert "inventory" in capsys.readouterr().err
     assert run("-a", "ghast_tear", "1") == 1
-    assert "inventaire" in capsys.readouterr().err
+    assert "inventory" in capsys.readouterr().err
     assert inventory.read_bytes() == b"{"
 
 
-def test_echec_de_remplacement(run, inventory, monkeypatch, capsys):
-    """Simule un échec de remplacement pendant un ajout. Vérifie le code 1, le diagnostic
-    d’inventaire et la conservation du fichier initial.
-    """
-    write_stock(inventory, {"ghast_tear": {"nombre": 1}})
+def test_failed_replacement(run, inventory, monkeypatch, capsys):
+    """Verify that a failed replacement reports the error and preserves the file."""
+    write_stock(inventory, {"ghast_tear": {"quantity": 1}})
     original = inventory.read_bytes()
 
     def fail_replace(source, destination):
-        """Lève OSError à la place du remplacement de fichier pour simuler un échec de
-        sauvegarde.
-        """
-        raise OSError("Échec simulé")
+        """Simulate a save failure during file replacement."""
+        raise OSError("Simulated failure")
 
-    monkeypatch.setattr("assistant_potions.inventaire.os.replace", fail_replace)
+    monkeypatch.setattr("assistant_potions.inventory.os.replace", fail_replace)
     assert run("-a", "ghast_tear", "1") == 1
-    assert "inventaire" in capsys.readouterr().err
+    assert "inventory" in capsys.readouterr().err
     assert inventory.read_bytes() == original
 
 
 def test_install_command_updates_powershell_profiles(run, tmp_path, monkeypatch, capsys):
-    """Simule Windows, un profil temporaire et un lanceur. Vérifie que l’installation préserve
-    le contenu existant, qu’une répétition est sans effet et qu’un déplacement du lanceur met
-    à jour l’unique alias en échappant l’apostrophe.
-    """
+    """Verify profile preservation, repeatability, and escaping of the updated launcher path."""
     profile = tmp_path / "Documents" / "PowerShell" / "profile.ps1"
     profile.parent.mkdir(parents=True)
-    original = b"# Commentaire existant\r\nSet-Alias gs Get-ChildItem"
+    original = b"# Existing comment\r\nSet-Alias gs Get-ChildItem"
     profile.write_bytes(original)
     launcher = tmp_path / "Old" / "potions.exe"
     monkeypatch.setattr("assistant_potions.powershell.sys.platform", "win32")
@@ -532,7 +484,7 @@ def test_install_command_updates_powershell_profiles(run, tmp_path, monkeypatch,
     assert profile.read_bytes() == first_installation
 
     old_launcher = launcher
-    launcher = tmp_path / "Dossier d'examen" / "potions.exe"
+    launcher = tmp_path / "Exam folder's files" / "potions.exe"
     assert run("--install") == 0
     updated = profile.read_text(encoding="utf-8-sig")
     escaped_target = str(launcher).replace("'", "''")
@@ -543,13 +495,11 @@ def test_install_command_updates_powershell_profiles(run, tmp_path, monkeypatch,
 
 
 def test_install_command_rejects_extra_arguments(run, monkeypatch, capsys):
-    """Remplace l’installateur par un garde, puis soumet un argument superflu. Vérifie le code
-    2 et le diagnostic, et échoue si l’installateur est appelé.
-    """
+    """Verify that extra arguments are rejected before modifying any profile."""
     def unexpected_install():
-        """Fait échouer le test si la commande invalide atteint l’installateur."""
-        pytest.fail("Une commande invalide ne doit pas accéder au profil.")
+        """Fail if the invalid command reaches the installer."""
+        pytest.fail("An invalid command must leave the profile alone.")
 
     monkeypatch.setattr("assistant_potions.cli.install_command", unexpected_install)
     assert run("--install", "surplus") == 2
-    assert "--install ne prend aucun argument." in capsys.readouterr().err
+    assert "--install takes no arguments." in capsys.readouterr().err

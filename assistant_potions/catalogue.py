@@ -1,6 +1,4 @@
-"""Transforme les recettes JSON de brassage Bedrock en transitions indexées par potion de
-départ.
-"""
+"""Load Bedrock brewing recipes and index their transitions by starting potion."""
 
 import json
 from dataclasses import dataclass
@@ -15,116 +13,111 @@ EFFECT_NAMES = {"Awkward": "awkward", "Thick": "thick"}
 WATER_BOTTLE_ALIASES = dict.fromkeys(("water_bottle", "water_bottles"), "potion_type:water")
 
 
-class ErreurCatalogue(ValueError):
-    """Signale un catalogue de brassage illisible, invalide ou sans recette de mélange."""
+class CatalogueError(ValueError):
+    """Indicate an unreadable or invalid catalogue, or one with no brewing mix recipes."""
 
 
 @dataclass(frozen=True)
 class Transition:
-    """Décrit une étape reliant une potion ou un contenant de départ à son résultat au moyen
-    d’un réactif.
-    """
-    depart: str
-    reactif: str
-    arrivee: str
+    """Describe the result of applying a reagent to a starting potion or container."""
+    start: str
+    reagent: str
+    result: str
 
 
 @dataclass(frozen=True)
 class Catalogue:
-    """Regroupe les identifiants de potions, les réactifs et les transitions rangées par
-    potion de départ.
-    """
+    """Group known potions, reagents, and transitions indexed by starting potion."""
     potions: frozenset[str]
-    reactifs: frozenset[str]
-    par_depart: dict[str, tuple[Transition, ...]]
+    reagents: frozenset[str]
+    by_start: dict[str, tuple[Transition, ...]]
 
     @property
     def ingredients(self) -> frozenset[str]:
-        """Regroupe les noms des réactifs, des potions et des alias utilisables."""
+        """Return all reagent, potion, and supported alias names."""
         aliases = {name for name, potion in WATER_BOTTLE_ALIASES.items() if potion in self.potions}
-        return self.reactifs | self.potions | aliases
+        return self.reagents | self.potions | aliases
 
 
-def nom_court(nom: str) -> str:
-    """Retire le préfixe `minecraft:` s’il est présent et conserve la casse du nom."""
-    return nom.removeprefix("minecraft:")
+def short_name(name: str) -> str:
+    """Remove the `minecraft:` prefix while preserving the rest of the name."""
+    return name.removeprefix("minecraft:")
 
 
 def normalize_potion(name: str) -> str:
-    """Valide la forme contenant-effet et normalise les variantes de casse connues. Une forme
-    invalide lève ErreurCatalogue.
+    """Validate a container-effect identifier and normalize known effect names.
+    Raise `CatalogueError` if the identifier is invalid.
     """
     container, separator, effect = name.partition(":")
     if container not in POTION_PREFIXES.values() or not separator or not effect or ":" in effect:
-        raise ErreurCatalogue(f"Identifiant de potion invalide dans le catalogue ({name}).")
+        raise CatalogueError(f"Invalid potion identifier in the catalogue ({name}).")
     return f"{container}:{EFFECT_NAMES.get(effect, effect)}"
 
 
 def read_transition(recipe: object, path: Path) -> Transition:
-    """Extrait les noms courts des champs `input`, `reagent` et `output`. Lève ErreurCatalogue
-    en identifiant le fichier si la recette ou un champ est invalide.
+    """Read the input, reagent, and output names from a recipe.
+    Raise `CatalogueError` with the file name if a recipe or field is invalid.
     """
     if not isinstance(recipe, dict):
-        raise ErreurCatalogue(f"Recette de brassage invalide dans {path.name}.")
+        raise CatalogueError(f"Invalid brewing recipe in {path.name}.")
 
     fields = []
     for key in ("input", "reagent", "output"):
         value = recipe.get(key)
-        if not isinstance(value, str) or not nom_court(value).strip():
-            raise ErreurCatalogue(f"Champ {key} invalide dans {path.name}.")
-        fields.append(nom_court(value))
+        if not isinstance(value, str) or not short_name(value).strip():
+            raise CatalogueError(f"Invalid {key} field in {path.name}.")
+        fields.append(short_name(value))
     return Transition(*fields)
 
 
-def charger_catalogue(dossier: Path) -> Catalogue:
-    """Lit les fichiers JSON, déduplique les transitions et applique les changements de
-    contenant en conservant les effets. Retourne le catalogue indexé ou lève ErreurCatalogue
-    si les données sont illisibles, invalides ou sans mélange.
+def load_catalogue(directory: Path) -> Catalogue:
+    """Load and deduplicate JSON recipes, preserving effects across container changes.
+    Raise `CatalogueError` if the recipes are unreadable, invalid, or missing all mix rules.
     """
     mixes = set()
     container_rules = set()
     try:
-        for path in sorted(dossier.iterdir()):
+        for path in sorted(directory.iterdir()):
             if path.suffix != ".json" or path.is_dir():
                 continue
             document = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(document, dict):
-                raise ErreurCatalogue(f"Document de recette invalide dans {path.name}.")
+                raise CatalogueError(f"Invalid recipe document in {path.name}.")
             if MIX_KEY in document:
                 recipe = read_transition(document[MIX_KEY], path)
                 mixes.add(Transition(
-                    normalize_potion(recipe.depart), recipe.reactif, normalize_potion(recipe.arrivee)
+                    normalize_potion(recipe.start), recipe.reagent, normalize_potion(recipe.result)
                 ))
             if CONTAINER_KEY in document:
                 recipe = read_transition(document[CONTAINER_KEY], path)
-                if recipe.depart not in CONTAINERS or recipe.arrivee not in CONTAINERS:
-                    raise ErreurCatalogue(f"Contenant générique invalide dans {path.name}.")
+                if recipe.start not in CONTAINERS or recipe.result not in CONTAINERS:
+                    raise CatalogueError(f"Invalid container type in {path.name}.")
                 container_rules.add(recipe)
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise ErreurCatalogue(f"Impossible de lire le catalogue dans {dossier} ({error}).") from error
+        raise CatalogueError(f"Could not read the catalogue in {directory} ({error}).") from error
 
     if not mixes:
-        raise ErreurCatalogue(f"Aucune recette de mélange dans {dossier}.")
+        raise CatalogueError(f"No brewing mix recipes in {directory}.")
 
-    potions = {state for mix in mixes for state in (mix.depart, mix.arrivee)}
+    potions = {state for mix in mixes for state in (mix.start, mix.result)}
     transitions = set(mixes)
-    # Les règles du contenant suivant utilisent les états créés au contenant précédent.
+    # Each container rule can use potions created by the preceding rule.
     for container in CONTAINERS:
         prefix = POTION_PREFIXES[container] + ":"
-        for rule in (rule for rule in container_rules if rule.depart == container):
-            target = POTION_PREFIXES[rule.arrivee]
+        for rule in (rule for rule in container_rules if rule.start == container):
+            target = POTION_PREFIXES[rule.result]
             sources = [potion for potion in potions if potion.startswith(prefix)]
             for source in sources:
                 arrival = f"{target}:{source.removeprefix(prefix)}"
-                transitions.add(Transition(source, rule.reactif, arrival))
+                transitions.add(Transition(source, rule.reagent, arrival))
                 potions.add(arrival)
 
-    # Le tri stabilise l’ordre des transitions dans chaque groupe de départ.
+    # Sort the transitions to keep traversal order stable.
     indexed = {}
-    for transition in sorted(transitions, key=lambda t: (t.depart, t.reactif, t.arrivee)):
-        indexed.setdefault(transition.depart, []).append(transition)
+    for transition in sorted(transitions, key=lambda t: (t.start, t.reagent, t.result)):
+        indexed.setdefault(transition.start, []).append(transition)
     return Catalogue(
         frozenset(potions),
-        frozenset(transition.reactif for transition in transitions),
+        frozenset(transition.reagent for transition in transitions),
         {source: tuple(steps) for source, steps in indexed.items()},
     )
