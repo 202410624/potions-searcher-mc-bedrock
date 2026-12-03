@@ -27,6 +27,7 @@ COMMANDS = (
     ("--recipes", "-r", "recipes", "POTION: show all available recipes for the potion."),
     ("--brew", "-b", "brew", "POTION: prompt for the quantity and brew the potion."),
     ("--show", "-s", "show", "Show the inventory."),
+    ("--json", "-j", "json", "Print the absolute path to the inventory JSON file."),
     ("--inventory", "-i", "inventory", "-l [WORLD NAME] or -d: import Bedrock inventory."),
     ("--clear", "-c", "clear", "Clear the inventory."),
     ("--delete", "-d", "delete", "ITEM QUANTITY: remove items from stock."),
@@ -50,6 +51,7 @@ def make_parser() -> argparse.ArgumentParser:
             "Examples:\n"
             "  potions -h\n"
             "  potions -s\n"
+            "  potions -j\n"
             '  potions -i -l "My World"\n'
             "  potions -i -d\n"
             "  potions -d ghast_tear 2\n"
@@ -192,7 +194,7 @@ def main(
                 world_name = values[1].strip()
                 if not world_name:
                     raise CommandError("Enter a non-empty world name.")
-        if command in {"help", "list", "show", "clear", "install"} and values:
+        if command in {"help", "list", "show", "json", "clear", "install"} and values:
             raise CommandError(f"{args[0]} takes no arguments.")
         if command == "help":
             parser.print_help()
@@ -226,7 +228,10 @@ def main(
                     inventory_path = legacy_path
             except (OSError, RuntimeError) as error:
                 raise InventoryError("Could not locate the inventory file.") from error
-        # Showing, clearing, and deleting stock do not require the recipe catalogue.
+        if command == "json":
+            print(inventory_path.absolute())
+            return 0
+
         if command == "show":
             inventory = read_inventory(inventory_path)
             if not inventory:

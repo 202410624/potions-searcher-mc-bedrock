@@ -209,7 +209,7 @@ def test_help_and_examples(option, run, capsys):
     output = capsys.readouterr().out
     for flag in ("--help", "-h", "--list", "-l", "--show", "-s", "--recipes", "-r",
                  "--search", "-sch", "--add", "-a", "--add_multiple", "-am", "--install",
-                 "--clear", "-c", "--delete", "-d", "--inventory", "-i"):
+                 "--clear", "-c", "--delete", "-d", "--inventory", "-i", "--json", "-j"):
         assert flag in output
     assert "POTION" in output and "ITEM QUANTITY" in output
     assert "potions -a ghast_tear 6" in output
@@ -225,6 +225,26 @@ def test_show_stock(option, run, capsys, inventory):
     write_stock(inventory, {WATER: {"quantity": 2}, "ghast_tear": {"quantity": 1}})
     assert run(option) == 0
     assert capsys.readouterr().out == "ghast_tear : 1\nwater : 2\n"
+
+
+@pytest.mark.parametrize("option", ["-j", "--json"])
+def test_inventory_json_path(option, tmp_path, monkeypatch, capsys):
+    """Verify both options report the same path used for inventory operations."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    inventory = tmp_path / ".potions" / "inventory.json"
+    legacy_path = inventory.with_name("inventaire.json")
+
+    assert main([option], recipes_path=tmp_path / "absent") == 0
+    assert capsys.readouterr().out == f"{inventory}\n"
+    assert not inventory.parent.exists()
+
+    write_stock(legacy_path, {})
+    assert main([option]) == 0
+    assert capsys.readouterr().out == f"{legacy_path}\n"
+
+    inventory.write_text("{", encoding="utf-8")
+    assert main([option]) == 0
+    assert capsys.readouterr().out == f"{inventory}\n"
 
 
 def test_default_inventory_reads_legacy_file(tmp_path, monkeypatch, capsys):
@@ -325,7 +345,7 @@ def test_addition_examples(option, example, run, capsys, inventory):
     ("-a", "ghast_tear", "6", "blaze_powder", "3"),
     ("-a", "ghast_tear", "6", "surplus"),
     ("-a", "ghast_tear", "１２"),
-    ("-l", "surplus"), ("-s", "surplus"), ("-h", "surplus"),
+    ("-l", "surplus"), ("-s", "surplus"), ("-h", "surplus"), ("-j", "surplus"),
     ("--lis",), ("--",), ("-ll",), ("-aa", "ghast_tear", "1"),
     ("--search",), ("-sch", "minecraft:"), ("-sch", "ghast", "tear"),
 ])
