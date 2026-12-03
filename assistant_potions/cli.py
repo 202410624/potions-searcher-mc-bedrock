@@ -1,6 +1,7 @@
 """Run the potion assistant commands and display their results in the terminal."""
 
 import argparse
+import os
 import sys
 from collections.abc import Collection, Sequence
 from pathlib import Path
@@ -27,7 +28,7 @@ COMMANDS = (
     ("--recipes", "-r", "recipes", "POTION: show all available recipes for the potion."),
     ("--brew", "-b", "brew", "POTION: prompt for the quantity and brew the potion."),
     ("--show", "-s", "show", "Show the inventory."),
-    ("--json", "-j", "json", "Print the absolute path to the inventory JSON file."),
+    ("--json", "-j", "json", "Print the inventory JSON path or open it with -o / --open."),
     ("--inventory", "-i", "inventory", "-l [WORLD NAME] or -d: import Bedrock inventory."),
     ("--clear", "-c", "clear", "Clear the inventory."),
     ("--delete", "-d", "delete", "ITEM QUANTITY: remove items from stock."),
@@ -52,6 +53,7 @@ def make_parser() -> argparse.ArgumentParser:
             "  potions -h\n"
             "  potions -s\n"
             "  potions -j\n"
+            "  potions -j -o\n"
             '  potions -i -l "My World"\n'
             "  potions -i -d\n"
             "  potions -d ghast_tear 2\n"
@@ -159,6 +161,21 @@ def brew_potions(target: str, catalogue: Catalogue, inventory_path: Path) -> Non
     print(f"Added to inventory: {quantity} × {display_name(target)}.")
 
 
+def open_inventory_json(path: Path) -> None:
+    """Open an existing inventory with its Windows file association.
+
+    Raise `InventoryError` if the file is missing or Windows cannot open it.
+    """
+    if sys.platform != "win32":
+        raise InventoryError("Opening the inventory JSON is only supported on Windows.")
+    try:
+        if not path.is_file():
+            raise InventoryError(f"Inventory file not found: {path}")
+        os.startfile(path)
+    except OSError as error:
+        raise InventoryError(f"Could not open the inventory file ({path}): {error}") from error
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -194,7 +211,9 @@ def main(
                 world_name = values[1].strip()
                 if not world_name:
                     raise CommandError("Enter a non-empty world name.")
-        if command in {"help", "list", "show", "json", "clear", "install"} and values:
+        if command == "json" and values and (len(values) != 1 or values[0] not in {"-o", "--open"}):
+            raise CommandError("Use potions -j [-o] or potions --json [--open].")
+        if command in {"help", "list", "show", "clear", "install"} and values:
             raise CommandError(f"{args[0]} takes no arguments.")
         if command == "help":
             parser.print_help()
@@ -229,7 +248,11 @@ def main(
             except (OSError, RuntimeError) as error:
                 raise InventoryError("Could not locate the inventory file.") from error
         if command == "json":
-            print(inventory_path.absolute())
+            path = inventory_path.absolute()
+            if values:
+                open_inventory_json(path)
+            else:
+                print(path)
             return 0
 
         if command == "show":

@@ -28,6 +28,7 @@ The command registers the alias in your account's profiles for the PowerShell ve
 The first valid addition creates `~/.potions/inventory.json`. If you already have an `inventaire.json` in that directory, the command uses it when `inventory.json` is absent. It reads the old field names and writes `quantity` and `level` when the inventory is next saved.
 
 Run `potions -j` or `potions --json` to print the absolute path to the inventory file, even before it is created.
+On Windows, run `potions -j -o` or `potions --json --open` to open an existing inventory file in the app associated with `.json` files.
 
 Start with an empty inventory for this demo. Repeating the additions increases the existing quantities.
 

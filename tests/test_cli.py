@@ -214,6 +214,7 @@ def test_help_and_examples(option, run, capsys):
     assert "POTION" in output and "ITEM QUANTITY" in output
     assert "potions -a ghast_tear 6" in output
     assert "potions -am blaze_powder 3 ghast_tear 6" in output
+    assert "potions -j -o" in output and "--open" in output
 
 
 @pytest.mark.parametrize("option", ["-s", "--show"])
@@ -245,6 +246,38 @@ def test_inventory_json_path(option, tmp_path, monkeypatch, capsys):
     inventory.write_text("{", encoding="utf-8")
     assert main([option]) == 0
     assert capsys.readouterr().out == f"{inventory}\n"
+
+
+@pytest.mark.parametrize("args", [("-j", "-o"), ("--json", "--open")])
+def test_open_inventory_json(args, tmp_path, monkeypatch, capsys):
+    """Verify both forms open the selected legacy file through Windows."""
+    monkeypatch.setattr("assistant_potions.cli.sys.platform", "win32")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    launcher = Mock()
+    monkeypatch.setattr(os, "startfile", launcher, raising=False)
+    legacy_path = tmp_path / ".potions" / "inventaire.json"
+    write_stock(legacy_path, {})
+
+    assert main(args, recipes_path=tmp_path / "absent") == 0
+    launcher.assert_called_once_with(legacy_path)
+    assert capsys.readouterr().out == ""
+
+
+def test_open_inventory_json_errors(run, inventory, monkeypatch, capsys):
+    """Verify a missing file and a failed Windows launch report the selected path."""
+    monkeypatch.setattr("assistant_potions.cli.sys.platform", "win32")
+    launcher = Mock(side_effect=OSError("No associated application"))
+    monkeypatch.setattr(os, "startfile", launcher, raising=False)
+
+    assert run("-j", "-o") == 1
+    launcher.assert_not_called()
+    assert str(inventory) in capsys.readouterr().err
+    assert not inventory.exists()
+
+    write_stock(inventory, {})
+    assert run("--json", "--open") == 1
+    launcher.assert_called_once_with(inventory)
+    assert "No associated application" in capsys.readouterr().err
 
 
 def test_default_inventory_reads_legacy_file(tmp_path, monkeypatch, capsys):
@@ -346,6 +379,7 @@ def test_addition_examples(option, example, run, capsys, inventory):
     ("-a", "ghast_tear", "6", "surplus"),
     ("-a", "ghast_tear", "１２"),
     ("-l", "surplus"), ("-s", "surplus"), ("-h", "surplus"), ("-j", "surplus"),
+    ("-o",), ("-j", "-o", "surplus"),
     ("--lis",), ("--",), ("-ll",), ("-aa", "ghast_tear", "1"),
     ("--search",), ("-sch", "minecraft:"), ("-sch", "ghast", "tear"),
 ])
